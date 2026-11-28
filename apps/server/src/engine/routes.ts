@@ -343,5 +343,63 @@ export function agentRoutes(service: AgentService): Hono<{ Variables: { owner: s
     await service.db.put(c.get("owner"), "sample-pages", { id: "availability", text: body.text });
     return c.json({ ok: true });
   });
+
+  // Command Chat — crew rooms. Author/viewer identities are asserted
+  // by the caller and checked against room membership (see crew-chat.ts
+  // for the stated limitation); the session authenticates the owner.
+  const identity = z.string().trim().min(1).max(64);
+  const crewRoomSchema = z.object({
+    title: z.string().trim().min(1).max(200),
+    members: z.array(identity).min(1).max(32),
+    createdBy: identity,
+  });
+  const crewMessageSchema = z.object({
+    author: identity,
+    body: text,
+    audience: z.union([z.literal("all"), z.array(identity).min(1).max(32)]).optional(),
+    threadOf: z.string().min(1).max(200).optional(),
+    submission: z.boolean().optional(),
+  });
+  const crewBySchema = z.object({ by: identity });
+  app.post("/crew/rooms", async (c) => {
+    const body = crewRoomSchema.parse(await c.req.json());
+    return c.json(await service.createCrewRoom(c.get("owner"), body), 201);
+  });
+  app.get("/crew/rooms", async (c) => c.json(await service.listCrewRooms(c.get("owner"))));
+  app.post("/crew/rooms/:id/messages", async (c) => {
+    const body = crewMessageSchema.parse(await c.req.json());
+    return c.json(await service.postCrewMessage(c.get("owner"), c.req.param("id"), body), 201);
+  });
+  app.get("/crew/rooms/:id/messages", async (c) => {
+    const sinceRaw = c.req.query("since");
+    const since = sinceRaw === undefined ? 0 : Number(sinceRaw);
+    if (!Number.isInteger(since) || since < 0) throw new AppError("Invalid since cursor", 400);
+    const viewer = c.req.query("as") ?? "";
+    return c.json(
+      await service.readCrewMessages(c.get("owner"), c.req.param("id"), { since, viewer }),
+    );
+  });
+  app.post("/crew/rooms/:id/messages/:mid/seal", async (c) => {
+    const body = crewBySchema.parse(await c.req.json());
+    return c.json(
+      await service.sealCrewSubmission(
+        c.get("owner"),
+        c.req.param("id"),
+        c.req.param("mid"),
+        body.by,
+      ),
+    );
+  });
+  app.post("/crew/rooms/:id/messages/:mid/reveal", async (c) => {
+    const body = crewBySchema.parse(await c.req.json());
+    return c.json(
+      await service.revealCrewSubmission(
+        c.get("owner"),
+        c.req.param("id"),
+        c.req.param("mid"),
+        body.by,
+      ),
+    );
+  });
   return app;
 }
