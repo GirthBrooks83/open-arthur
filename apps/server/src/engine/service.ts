@@ -45,6 +45,14 @@ import type { ExecutionRecord } from "./approval-executor.ts";
 import { type AuditEvent, AuditLog, type AuditOutcome } from "./audit.ts";
 import { type ConsultRecord, closeConsultByThread } from "./consults.ts";
 import {
+  createCrewRoom,
+  listCrewRooms,
+  postCrewMessage,
+  readCrewMessages,
+  revealCrewSubmission,
+  sealCrewSubmission,
+} from "./crew-chat.ts";
+import {
   type DeliveryRecord,
   decideIncident,
   deliveryRecordSchema,
@@ -1315,6 +1323,71 @@ export class AgentService {
       return { consult: closed, continuation };
     }
     return undefined;
+  }
+
+  // Command Chat (crew rooms). The store functions return error
+  // strings in the consults style; the service maps them onto HTTP
+  // statuses so route handlers stay thin.
+  private crewError(error: string): AppError {
+    if (error.startsWith("No room") || error.startsWith("No message"))
+      return new AppError(error, 404);
+    if (error.startsWith("Only the author") || error.startsWith("Only a submission")) {
+      return new AppError(error, error.startsWith("Only the author") ? 403 : 400);
+    }
+    if (error.includes("cannot be sealed") || error.includes("cannot be revealed"))
+      return new AppError(error, 409);
+    return new AppError(error, 400);
+  }
+
+  async createCrewRoom(
+    owner: string,
+    input: { title: string; members: readonly string[]; createdBy: string },
+  ) {
+    const { room, error } = await createCrewRoom(this.db, owner, input);
+    if (!room) throw this.crewError(error ?? "Could not create the room.");
+    return room;
+  }
+
+  async listCrewRooms(owner: string) {
+    return listCrewRooms(this.db, owner);
+  }
+
+  async postCrewMessage(
+    owner: string,
+    roomId: string,
+    input: {
+      author: string;
+      body: string;
+      audience?: "all" | readonly string[];
+      threadOf?: string;
+      submission?: boolean;
+    },
+  ) {
+    const { message, error } = await postCrewMessage(this.db, owner, roomId, input);
+    if (!message) throw this.crewError(error ?? "Could not post the message.");
+    return message;
+  }
+
+  async readCrewMessages(
+    owner: string,
+    roomId: string,
+    options: { since?: number; viewer: string },
+  ) {
+    const { messages, error } = await readCrewMessages(this.db, owner, roomId, options);
+    if (!messages) throw this.crewError(error ?? "Could not read the room.");
+    return messages;
+  }
+
+  async sealCrewSubmission(owner: string, roomId: string, messageId: string, by: string) {
+    const { message, error } = await sealCrewSubmission(this.db, owner, roomId, messageId, by);
+    if (!message) throw this.crewError(error ?? "Could not seal the submission.");
+    return message;
+  }
+
+  async revealCrewSubmission(owner: string, roomId: string, messageId: string, by: string) {
+    const { message, error } = await revealCrewSubmission(this.db, owner, roomId, messageId, by);
+    if (!message) throw this.crewError(error ?? "Could not reveal the submission.");
+    return message;
   }
 
   async createTask(owner: string, raw: unknown, idempotencyKey?: string, held = false) {
